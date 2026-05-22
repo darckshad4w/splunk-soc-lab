@@ -1,0 +1,122 @@
+-- ============================================================
+-- BRUTE FORCE DETECTION SEARCHES
+-- Splunk SOC Lab | MITRE ATT&CK T1110
+-- ============================================================
+
+
+-- ──────────────────────────────────────────────
+-- 1. SSH Brute Force — Linux (>5 failures in 5 min)
+-- ──────────────────────────────────────────────
+index=linux_auth sourcetype=linux_secure "Failed password"
+| rex field=_raw "from (?P<src_ip>\d+\.\d+\.\d+\.\d+) port"
+| rex field=_raw "for (?:invalid user )?(?P<target_user>\S+) from"
+| bin _time span=5m
+| stats count as failures by _time, src_ip, target_user
+| where failures > 5
+| eval severity=case(
+    failures > 50, "CRITICAL",
+    failures > 20, "HIGH",
+    failures > 10, "MEDIUM",
+    true(), "LOW"
+  )
+| table _time, src_ip, target_user, failures, severity
+| sort -failures
+
+
+-- ──────────────────────────────────────────────
+-- 2. SSH Brute Force with Successful Login (Pivot Point)
+-- ──────────────────────────────────────────────
+index=linux_auth sourcetype=linux_secure
+  ("Failed password" OR "Accepted password" OR "Accepted publickey")
+| rex field=_raw "from (?P<src_ip>\d+\.\d+\.\d+\.\d+)"
+| rex field=_raw "for (?:invalid user )?(?P<target_user>\S+) from"
+| eval login_type=if(match(_raw, "Failed"), "failure", "success")
+| stats
+    count(eval(login_type="failure")) as failures,
+    count(eval(login_type="success")) as successes
+    by src_ip, target_user
+| where failures > 5 AND successes > 0
+| eval alert="BRUTE FORCE SUCCESS - Account Compromised"
+| table src_ip, target_user, failures, successes, alert
+
+
+-- ──────────────────────────────────────────────
+-- 3. Windows RDP / SMB Brute Force (Event ID 4625)
+-- ──────────────────────────────────────────────
+index=wineventlog EventCode=4625
+| eval src_ip=mvindex(split(coalesce('IpAddress', 'Source_Network_Address'), " "), 0)
+| eval target_user=coalesce('Account_Name', 'TargetUserName')
+| eval logon_type_desc=case(
+    Logon_Type=2, "Interactive",
+    Logon_Type=3, "Network (SMB/RDP)",
+    Logon_Type=10, "RemoteInteractive (RDP)",
+    true(), "Other"
+  )
+| bin _time span=10m
+| stats count as failures by _time, src_ip, target_user, host, logon_type_desc
+| where failures > 10
+| eval severity=if(failures > 50, "HIGH", "MEDIUM")
+| table _time, src_ip, target_user, host, failures, logon_type_desc, severity
+| sort -failures
+
+
+-- ──────────────────────────────────────────────
+-- 4. Windows Brute Force → Successful Logon Correlation
+-- ──────────────────────────────────────────────
+index=wineventlog (EventCode=4625 OR EventCode=4624)
+| eval event_type=if(EventCode=4624, "success", "failure")
+| eval src_ip=coalesce('IpAddress', 'Source_Network_Address', "unknown")
+| eval target_user=coalesce('Account_Name', 'TargetUserName', "unknown")
+| stats
+    count(eval(event_type="failure")) as failed_logins,
+    count(eval(event_type="success")) as successful_logins,
+    values(host) as affected_hosts
+    by src_ip, target_user
+| where failed_logins > 10 AND successful_logins > 0
+| eval alert="CRITICAL: Brute Force Resulted in Successful Authentication"
+| table src_ip, target_user, failed_logins, successful_logins, affected_hosts, alert
+
+
+-- ──────────────────────────────────────────────
+-- 5. Kerberos Password Spray (Event ID 4771 — Kerberos Pre-Auth Failure)
+-- ──────────────────────────────────────────────
+index=wineventlog EventCode=4771
+| stats
+    dc(Account_Name) as unique_accounts,
+    count as total_failures
+    by src_ip, host
+| where unique_accounts > 10 AND total_failures > 20
+| eval alert="Possible Password Spray - Many accounts targeted from single IP"
+| table src_ip, host, unique_accounts, total_failures, alert
+| sort -unique_accounts
+
+
+-- ──────────────────────────────────────────────
+-- 6. Account Lockout Detection (Event ID 4740)
+-- ──────────────────────────────────────────────
+index=wineventlog EventCode=4740
+| stats count by TargetUserName, _time span=1h, host
+| eval alert="Account Locked Out"
+| table _time, TargetUserName, host, count, alert
+| sort -count
+
+
+-- ──────────────────────────────────────────────
+-- 7. Top Brute Force Source IPs (Threat Intelligence Feed)
+-- ──────────────────────────────────────────────
+index=linux_auth OR index=wineventlog
+  (sourcetype=linux_secure "Failed password") OR
+  (EventCode=4625)
+| rex field=_raw "from (?P<src_ip_linux>\d+\.\d+\.\d+\.\d+)"
+| eval src_ip=coalesce('IpAddress', src_ip_linux, "unknown")
+| stats
+    count as total_failures,
+    dc(host) as unique_targets,
+    min(_time) as first_seen,
+    max(_time) as last_seen
+    by src_ip
+| where total_failures > 20
+| eval first_seen=strftime(first_seen, "%Y-%m-%d %H:%M:%S")
+| eval last_seen=strftime(last_seen, "%Y-%m-%d %H:%M:%S")
+| sort -total_failures
+| head 20

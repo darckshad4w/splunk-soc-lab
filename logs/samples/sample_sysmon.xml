@@ -1,0 +1,97 @@
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+  <!-- ════════════════════════════════════════════════════ -->
+  <!-- SAMPLE SYSMON LOGS — SOC Lab Testing                -->
+  <!-- These are sanitised examples for Splunk ingestion   -->
+  <!-- testing. Not real production logs.                  -->
+  <!-- ════════════════════════════════════════════════════ -->
+
+  <!-- EID 1: Process Create — Mimikatz execution (simulated) -->
+  <System>
+    <Provider Name="Microsoft-Windows-Sysmon" Guid="{5770385F-C22A-43E0-BF4C-06F5698FFBD9}"/>
+    <EventID>1</EventID>
+    <TimeCreated SystemTime="2024-11-15T02:33:01.123456789Z"/>
+    <Computer>WORKSTATION-01</Computer>
+  </System>
+  <EventData>
+    <Data Name="RuleName">-</Data>
+    <Data Name="UtcTime">2024-11-15 02:33:01.123</Data>
+    <Data Name="ProcessGuid">{AABBCCDD-1234-5678-ABCD-EEFF00112233}</Data>
+    <Data Name="ProcessId">4444</Data>
+    <Data Name="Image">C:\Users\testuser\Downloads\mimikatz.exe</Data>
+    <Data Name="FileVersion">2.2.0</Data>
+    <Data Name="CommandLine">mimikatz.exe "privilege::debug" "sekurlsa::logonPasswords full"</Data>
+    <Data Name="CurrentDirectory">C:\Users\testuser\Downloads\</Data>
+    <Data Name="User">WORKSTATION-01\testuser</Data>
+    <Data Name="LogonGuid">{11223344-5566-7788-99AA-BBCCDDEEFF00}</Data>
+    <Data Name="LogonId">0x4A3F2</Data>
+    <Data Name="ParentProcessGuid">{FFFFFFFF-1111-2222-3333-444455556666}</Data>
+    <Data Name="ParentProcessId">5440</Data>
+    <Data Name="ParentImage">C:\Windows\System32\cmd.exe</Data>
+    <Data Name="ParentCommandLine">cmd.exe /k</Data>
+    <Data Name="Hashes">MD5=44D88612FEA8A8F36DE82E1278ABB02F,SHA256=275A021BBFB6489E54D471899F7DB9D1663FC695EC2FE2A2C4538AABF651FD0F</Data>
+    <Data Name="Signed">false</Data>
+    <Data Name="Signature">-</Data>
+    <Data Name="SignatureStatus">Unavailable</Data>
+  </EventData>
+</Event>
+
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+  <!-- EID 10: Process Access — LSASS accessed by suspicious process -->
+  <System>
+    <Provider Name="Microsoft-Windows-Sysmon" Guid="{5770385F-C22A-43E0-BF4C-06F5698FFBD9}"/>
+    <EventID>10</EventID>
+    <TimeCreated SystemTime="2024-11-15T02:33:02.654321987Z"/>
+    <Computer>WORKSTATION-01</Computer>
+  </System>
+  <EventData>
+    <Data Name="UtcTime">2024-11-15 02:33:02.654</Data>
+    <Data Name="SourceProcessGuid">{AABBCCDD-1234-5678-ABCD-EEFF00112233}</Data>
+    <Data Name="SourceProcessId">4444</Data>
+    <Data Name="SourceThreadId">5120</Data>
+    <Data Name="SourceImage">C:\Users\testuser\Downloads\mimikatz.exe</Data>
+    <Data Name="TargetProcessGuid">{00000000-0000-0000-0000-000000000004}</Data>
+    <Data Name="TargetProcessId">644</Data>
+    <Data Name="TargetImage">C:\Windows\system32\lsass.exe</Data>
+    <Data Name="GrantedAccess">0x1010</Data>
+    <Data Name="CallTrace">C:\Windows\SYSTEM32\ntdll.dll+...</Data>
+    <Data Name="User">WORKSTATION-01\testuser</Data>
+  </EventData>
+</Event>
+
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+  <!-- EID 3: Network Connect — C2 beaconing simulation -->
+  <System>
+    <Provider Name="Microsoft-Windows-Sysmon" Guid="{5770385F-C22A-43E0-BF4C-06F5698FFBD9}"/>
+    <EventID>3</EventID>
+    <TimeCreated SystemTime="2024-11-15T03:00:00.000000000Z"/>
+    <Computer>WORKSTATION-01</Computer>
+  </System>
+  <EventData>
+    <Data Name="Image">C:\Users\testuser\AppData\Roaming\svchost32.exe</Data>
+    <Data Name="User">WORKSTATION-01\testuser</Data>
+    <Data Name="Protocol">tcp</Data>
+    <Data Name="Initiated">true</Data>
+    <Data Name="SourceIp">192.168.1.101</Data>
+    <Data Name="SourcePort">54321</Data>
+    <Data Name="DestinationIp">185.220.101.55</Data>
+    <Data Name="DestinationPort">443</Data>
+    <Data Name="DestinationHostname">malicious-c2.example.com</Data>
+  </EventData>
+</Event>
+
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+  <!-- EID 13: Registry — Run key persistence -->
+  <System>
+    <Provider Name="Microsoft-Windows-Sysmon" Guid="{5770385F-C22A-43E0-BF4C-06F5698FFBD9}"/>
+    <EventID>13</EventID>
+    <TimeCreated SystemTime="2024-11-15T02:35:10.000000000Z"/>
+    <Computer>WORKSTATION-01</Computer>
+  </System>
+  <EventData>
+    <Data Name="EventType">SetValue</Data>
+    <Data Name="Image">C:\Users\testuser\Downloads\malware_dropper.exe</Data>
+    <Data Name="TargetObject">HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run\WindowsUpdateHelper</Data>
+    <Data Name="Details">C:\Users\testuser\AppData\Roaming\svchost32.exe</Data>
+    <Data Name="User">WORKSTATION-01\testuser</Data>
+  </EventData>
+</Event>

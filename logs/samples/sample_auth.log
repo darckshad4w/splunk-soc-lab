@@ -1,0 +1,52 @@
+# Sample Linux Auth Logs — SOC Lab Testing
+# These are sanitised examples representing common attack patterns.
+# Use for testing Splunk searches and alert tuning.
+
+# ── SSH Brute Force Sequence ──────────────────────────────────
+Nov 15 02:10:01 ubuntu-server sshd[23456]: Failed password for root from 185.220.101.55 port 42101 ssh2
+Nov 15 02:10:02 ubuntu-server sshd[23457]: Failed password for root from 185.220.101.55 port 42102 ssh2
+Nov 15 02:10:03 ubuntu-server sshd[23458]: Failed password for admin from 185.220.101.55 port 42103 ssh2
+Nov 15 02:10:04 ubuntu-server sshd[23459]: Failed password for admin from 185.220.101.55 port 42104 ssh2
+Nov 15 02:10:05 ubuntu-server sshd[23460]: Failed password for ubuntu from 185.220.101.55 port 42105 ssh2
+Nov 15 02:10:06 ubuntu-server sshd[23461]: Failed password for ubuntu from 185.220.101.55 port 42106 ssh2
+Nov 15 02:10:07 ubuntu-server sshd[23462]: Failed password for testuser from 185.220.101.55 port 42107 ssh2
+Nov 15 02:10:08 ubuntu-server sshd[23463]: Failed password for testuser from 185.220.101.55 port 42108 ssh2
+Nov 15 02:10:09 ubuntu-server sshd[23464]: Failed password for john from 185.220.101.55 port 42109 ssh2
+Nov 15 02:10:10 ubuntu-server sshd[23465]: Failed password for john from 185.220.101.55 port 42110 ssh2
+
+# ── Successful Login After Brute Force (T1110 success) ────────
+Nov 15 02:11:32 ubuntu-server sshd[23480]: Accepted password for john from 185.220.101.55 port 42201 ssh2
+Nov 15 02:11:32 ubuntu-server sshd[23480]: pam_unix(sshd:session): session opened for user john by (uid=0)
+
+# ── Valid User SSH Logons ─────────────────────────────────────
+Nov 15 09:03:22 ubuntu-server sshd[24000]: Accepted publickey for alice from 192.168.1.50 port 52100 ssh2
+Nov 15 09:03:22 ubuntu-server sshd[24000]: pam_unix(sshd:session): session opened for user alice by (uid=1001)
+Nov 15 17:45:10 ubuntu-server sshd[24100]: Disconnecting: Received disconnect from 192.168.1.50 port 52100
+
+# ── Sudo Privilege Escalation ─────────────────────────────────
+Nov 15 02:12:05 ubuntu-server sudo:     john : TTY=pts/0 ; PWD=/home/john ; USER=root ; COMMAND=/bin/bash
+Nov 15 02:12:05 ubuntu-server sudo: pam_unix(sudo:session): session opened for user root by john(uid=0)
+Nov 15 09:15:03 ubuntu-server sudo:    alice : TTY=pts/1 ; PWD=/var/www ; USER=root ; COMMAND=/usr/bin/apt upgrade
+Nov 15 09:15:03 ubuntu-server sudo: pam_unix(sudo:session): session opened for user root by alice(uid=1001)
+
+# ── New User Created ──────────────────────────────────────────
+Nov 15 02:13:44 ubuntu-server useradd[25000]: new user: name=backdoor_user, UID=1337, GID=1337, home=/home/backdoor_user, shell=/bin/bash
+Nov 15 02:13:45 ubuntu-server usermod[25001]: add 'backdoor_user' to group 'sudo'
+
+# ── Failed Password for Invalid Users ────────────────────────
+Nov 15 06:22:01 ubuntu-server sshd[26000]: Invalid user admin from 45.33.32.100 port 12345
+Nov 15 06:22:01 ubuntu-server sshd[26000]: Failed password for invalid user admin from 45.33.32.100 port 12345 ssh2
+Nov 15 06:22:02 ubuntu-server sshd[26001]: Invalid user support from 45.33.32.100 port 12346
+Nov 15 06:22:02 ubuntu-server sshd[26001]: Failed password for invalid user support from 45.33.32.100 port 12346 ssh2
+Nov 15 06:22:03 ubuntu-server sshd[26002]: Invalid user oracle from 45.33.32.100 port 12347
+Nov 15 06:22:03 ubuntu-server sshd[26002]: Failed password for invalid user oracle from 45.33.32.100 port 12347 ssh2
+
+# ── PAM Authentication Events ────────────────────────────────
+Nov 15 10:00:01 ubuntu-server CRON[27000]: pam_unix(cron:session): session opened for user root by (uid=0)
+Nov 15 10:00:01 ubuntu-server CRON[27000]: pam_unix(cron:session): session closed for user root
+Nov 15 10:05:00 ubuntu-server login[28000]: pam_unix(login:auth): authentication failure; logname=LOGIN uid=0 euid=0 tty=/dev/tty1 ruser= rhost=  user=root
+
+# ── Session Events ────────────────────────────────────────────
+Nov 15 17:30:00 ubuntu-server sshd[29000]: Accepted publickey for bob from 192.168.1.75 port 54321 ssh2
+Nov 15 17:30:00 ubuntu-server sshd[29000]: pam_unix(sshd:session): session opened for user bob by (uid=1002)
+Nov 15 18:45:11 ubuntu-server sshd[29000]: pam_unix(sshd:session): session closed for user bob

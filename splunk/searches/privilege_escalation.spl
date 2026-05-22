@@ -1,0 +1,132 @@
+-- ============================================================
+-- PRIVILEGE ESCALATION DETECTION SEARCHES
+-- Splunk SOC Lab | MITRE ATT&CK T1078, T1134, T1548
+-- ============================================================
+
+
+-- ──────────────────────────────────────────────
+-- 1. LSASS Memory Access (Sysmon EID 10) — Credential Dumping
+-- ──────────────────────────────────────────────
+index=sysmon EventCode=10 TargetImage="*\\lsass.exe"
+| where NOT match(SourceImage,
+    "(?i)(MsMpEng\.exe|svchost\.exe|csrss\.exe|wininit\.exe|services\.exe|lsm\.exe|taskmgr\.exe|vmtoolsd\.exe)")
+| eval suspicious_access=if(
+    match(GrantedAccess, "0x1010|0x1410|0x1438|0x143a|0x1fffff"), "YES", "REVIEW"
+  )
+| table _time, ComputerName, SourceImage, SourceProcessId, GrantedAccess, suspicious_access
+| sort -_time
+
+
+-- ──────────────────────────────────────────────
+-- 2. Token Impersonation / Access Token Manipulation (EID 4672)
+-- ──────────────────────────────────────────────
+index=wineventlog EventCode=4672
+  NOT (Account_Name="SYSTEM" OR Account_Name="LOCAL SERVICE" OR Account_Name="NETWORK SERVICE")
+| eval sensitive_privileges=if(
+    match(Privileges, "SeDebugPrivilege|SeTcbPrivilege|SeImpersonatePrivilege|SeAssignPrimaryTokenPrivilege"),
+    "HIGH RISK", "LOW"
+  )
+| where sensitive_privileges="HIGH RISK"
+| stats count by Account_Name, Privileges, host, sensitive_privileges
+| table _time, Account_Name, Privileges, host, count, sensitive_privileges
+
+
+-- ──────────────────────────────────────────────
+-- 3. Suspicious Process Running as SYSTEM
+-- ──────────────────────────────────────────────
+index=sysmon EventCode=1 User="NT AUTHORITY\\SYSTEM"
+  NOT (Image IN (
+    "*\\System32\\svchost.exe",
+    "*\\System32\\services.exe",
+    "*\\System32\\lsass.exe",
+    "*\\System32\\csrss.exe",
+    "*\\System32\\wininit.exe",
+    "*\\System32\\smss.exe",
+    "*\\System32\\spoolsv.exe",
+    "*\\System32\\SearchIndexer.exe"
+  ))
+| table _time, ComputerName, User, Image, CommandLine, ParentImage
+| sort -_time
+
+
+-- ──────────────────────────────────────────────
+-- 4. UAC Bypass Detection — fodhelper / eventvwr techniques
+-- ──────────────────────────────────────────────
+index=sysmon EventCode=1
+  (ParentImage="*\\fodhelper.exe" OR
+   ParentImage="*\\eventvwr.exe" OR
+   ParentImage="*\\sdclt.exe" OR
+   CommandLine="*{CLSID}*")
+| table _time, ComputerName, User, Image, CommandLine, ParentImage
+| sort -_time
+
+
+-- ──────────────────────────────────────────────
+-- 5. Mimikatz / Credential Dumping Tool Detection (Sysmon EID 1)
+-- ──────────────────────────────────────────────
+index=sysmon EventCode=1
+  (CommandLine IN (
+    "*mimikatz*",
+    "*sekurlsa*",
+    "*logonPasswords*",
+    "*lsadump*",
+    "*kerberos::list*",
+    "*privilege::debug*",
+    "*token::elevate*"
+  ))
+| table _time, ComputerName, User, CommandLine, ParentImage
+| sort -_time
+
+
+-- ──────────────────────────────────────────────
+-- 6. Scheduled Task for Privilege Escalation (EID 4698)
+-- ──────────────────────────────────────────────
+index=wineventlog EventCode=4698
+| rex field=_raw "<Command>(?P<task_cmd>[^<]+)</Command>"
+| rex field=_raw "<Arguments>(?P<task_args>[^<]+)</Arguments>"
+| rex field=_raw "<UserId>(?P<run_as>[^<]+)</UserId>"
+| eval full_command=task_cmd." ".task_args
+| where match(full_command, "(?i)(powershell|cmd|wscript|cscript|mshta|regsvr32|rundll32)")
+      OR match(run_as, "(?i)(SYSTEM|Administrator)")
+| table _time, host, user, task_cmd, task_args, run_as, full_command
+| sort -_time
+
+
+-- ──────────────────────────────────────────────
+-- 7. Registry Key Modification for Persistence / Escalation (Sysmon EID 13)
+-- ──────────────────────────────────────────────
+index=sysmon EventCode=13
+  (TargetObject="*\\CurrentVersion\\Run*" OR
+   TargetObject="*\\CurrentVersion\\RunOnce*" OR
+   TargetObject="*Image File Execution Options*" OR
+   TargetObject="*\\Winlogon\\Userinit*" OR
+   TargetObject="*\\Winlogon\\Shell*")
+| table _time, ComputerName, User, TargetObject, Details, Image
+| sort -_time
+
+
+-- ──────────────────────────────────────────────
+-- 8. Sudo Privilege Escalation — Linux
+-- ──────────────────────────────────────────────
+index=linux_auth sourcetype=linux_secure "sudo"
+| rex field=_raw "(?P<sudo_user>\w+) : TTY=(?P<tty>\S+) ; PWD=(?P<pwd>\S+) ; USER=(?P<run_as>\S+) ; COMMAND=(?P<command>.+)"
+| where run_as="root"
+  AND NOT match(command, "(?i)(/usr/bin/apt|/usr/bin/yum|/bin/systemctl status)")
+| table _time, host, sudo_user, run_as, command, pwd
+| sort -_time
+
+
+-- ──────────────────────────────────────────────
+-- 9. New Local Admin Account Created
+-- ──────────────────────────────────────────────
+index=wineventlog (EventCode=4720 OR EventCode=4732)
+| eval event_desc=case(
+    EventCode=4720, "New Account Created",
+    EventCode=4732, "Account Added to Administrators Group",
+    true(), "Other"
+  )
+| eval new_account=coalesce('TargetUserName', 'MemberName')
+| eval created_by=coalesce('SubjectUserName', 'Account_Name')
+| where NOT match(created_by, "(?i)(SYSTEM|Administrator)")
+| table _time, host, event_desc, new_account, created_by
+| sort -_time

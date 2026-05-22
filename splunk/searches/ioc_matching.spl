@@ -1,0 +1,155 @@
+-- ============================================================
+-- PERSISTENCE DETECTION SEARCHES
+-- Splunk SOC Lab | MITRE ATT&CK T1547, T1543, T1053
+-- ============================================================
+
+-- ──────────────────────────────────────────────
+-- 1. New Startup Registry Keys (Sysmon EID 13)
+-- ──────────────────────────────────────────────
+index=sysmon EventCode=13
+  (TargetObject="*\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\*" OR
+   TargetObject="*\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce\\*" OR
+   TargetObject="*\\SOFTWARE\\Wow6432Node\\Microsoft\\Windows\\CurrentVersion\\Run\\*")
+| eval run_key_name=mvindex(split(TargetObject, "\\"), -1)
+| table _time, ComputerName, User, run_key_name, TargetObject, Details, Image
+| sort -_time
+
+
+-- ──────────────────────────────────────────────
+-- 2. Malicious Service Installation (EID 7045)
+-- ──────────────────────────────────────────────
+index=wineventlog EventCode=7045
+| eval service_path=lower(coalesce('ServiceFileName', ServiceFileName))
+| eval suspicious=if(
+    match(service_path, "temp|appdata|programdata|users\\\\public|desktop|downloads|\\\\\\\\"),
+    "SUSPICIOUS", "NORMAL"
+  )
+| where suspicious="SUSPICIOUS"
+| table _time, host, ServiceName, service_path, ServiceStartType, suspicious
+| sort -_time
+
+
+-- ──────────────────────────────────────────────
+-- 3. WMI Event Subscription Persistence (Sysmon EID 19/20/21)
+-- ──────────────────────────────────────────────
+index=sysmon EventCode IN (19, 20, 21)
+| eval wmi_event_type=case(
+    EventCode=19, "WMIEventFilter",
+    EventCode=20, "WMIEventConsumer",
+    EventCode=21, "WMIEventConsumerToFilter"
+  )
+| table _time, ComputerName, User, wmi_event_type, Name, Query, Destination
+| sort -_time
+
+
+-- ──────────────────────────────────────────────
+-- 4. Suspicious DLL Loaded from Temp/User Dir (Sysmon EID 7)
+-- ──────────────────────────────────────────────
+index=sysmon EventCode=7
+  (ImageLoaded="*\\Temp\\*" OR
+   ImageLoaded="*\\AppData\\*" OR
+   ImageLoaded="*\\Users\\Public\\*" OR
+   ImageLoaded="*\\Downloads\\*")
+  Signed=false
+| table _time, ComputerName, Image, ImageLoaded, Signed, Signature
+| sort -_time
+
+
+-- ============================================================
+-- IOC MATCHING SEARCHES
+-- Splunk SOC Lab | MITRE ATT&CK T1071, T1566
+-- ============================================================
+
+-- ──────────────────────────────────────────────
+-- 5. Known Malicious IP Lookup
+--    Update IP list with current threat intel feeds
+-- ──────────────────────────────────────────────
+| inputlookup malicious_ips.csv
+| rename ip as src_ip
+| join type=inner src_ip [
+    search index=* earliest=-24h
+    | eval src_ip=coalesce(src_ip, src, source_ip)
+    | stats count, values(index) as indexes by src_ip
+  ]
+| eval alert="IOC MATCH - Known Malicious IP"
+| table src_ip, count, indexes, alert
+
+
+-- ──────────────────────────────────────────────
+-- 6. DNS Queries to Known Malicious Domains (Sysmon EID 22)
+-- ──────────────────────────────────────────────
+index=sysmon EventCode=22
+  QueryName IN (
+    "*.onion",
+    "*.bit",
+    "pastebin.com",
+    "hastebin.com",
+    "ngrok.io",
+    "*.ngrok.io",
+    "duckdns.org"
+  )
+| table _time, ComputerName, User, Image, QueryName, QueryResults
+| sort -_time
+
+
+-- ──────────────────────────────────────────────
+-- 7. Malicious File Hash Detection (Sysmon EID 1 + 11)
+--    Replace hashes below with known-bad IOCs
+-- ──────────────────────────────────────────────
+index=sysmon (EventCode=1 OR EventCode=11)
+| eval file_hash=coalesce(Hashes, MD5, SHA256)
+| eval bad_hashes="44d88612fea8a8f36de82e1278abb02f,
+                   e3b0c44298fc1c149afbf4c8996fb924"
+| where match(file_hash, replace(bad_hashes, "\n|\\s", ""))
+| eval alert="MALWARE HASH MATCH"
+| table _time, ComputerName, User, Image, file_hash, TargetFilename, alert
+| sort -_time
+
+
+-- ──────────────────────────────────────────────
+-- 8. C2 Beaconing Detection — Regular Outbound Connections
+-- ──────────────────────────────────────────────
+index=sysmon EventCode=3
+  NOT (DestinationIp IN ("127.0.0.1", "::1", "10.0.0.0/8", "192.168.0.0/16", "172.16.0.0/12"))
+| bucket _time span=1h
+| stats count as connections, dc(_time) as time_buckets
+    by ComputerName, Image, DestinationIp, DestinationPort
+| where connections > 10 AND time_buckets > 3
+| eval beacon_score=round(connections / time_buckets, 2)
+| eval alert=if(beacon_score > 3, "HIGH - Possible C2 Beaconing", "MEDIUM - Regular Outbound")
+| sort -beacon_score
+| table ComputerName, Image, DestinationIp, DestinationPort, connections, beacon_score, alert
+
+
+-- ──────────────────────────────────────────────
+-- 9. Anomalous Off-Hours Account Activity
+-- ──────────────────────────────────────────────
+index=wineventlog EventCode=4624 Logon_Type IN (2, 10)
+| eval hour=tonumber(strftime(_time, "%H"))
+| eval day_of_week=strftime(_time, "%A")
+| eval is_off_hours=if(
+    (hour < 7 OR hour > 20) OR
+    day_of_week IN ("Saturday", "Sunday"),
+    "YES", "NO"
+  )
+| where is_off_hours="YES"
+  AND NOT match(Account_Name, "(?i)(SYSTEM|service|backup|monitor)")
+| table _time, Account_Name, host, src_ip, Logon_Type, day_of_week, hour
+| sort -_time
+
+
+-- ──────────────────────────────────────────────
+-- 10. Encoded PowerShell Command (Common Malware Technique)
+-- ──────────────────────────────────────────────
+index=sysmon EventCode=1 Image="*\\powershell.exe"
+  (CommandLine="-enc*" OR
+   CommandLine="-EncodedCommand*" OR
+   CommandLine="-en *" OR
+   CommandLine="*hidden*" OR
+   CommandLine="*bypass*" OR
+   CommandLine="*DownloadString*" OR
+   CommandLine="*IEX*" OR
+   CommandLine="*Invoke-Expression*")
+| eval encoding_flag=if(match(CommandLine, "(?i)(-enc|-EncodedCommand|-en )"), "Base64 Encoded", "Obfuscated")
+| table _time, ComputerName, User, CommandLine, encoding_flag, ParentImage
+| sort -_time

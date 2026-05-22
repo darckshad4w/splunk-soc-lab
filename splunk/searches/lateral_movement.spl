@@ -1,0 +1,113 @@
+-- ============================================================
+-- LATERAL MOVEMENT DETECTION SEARCHES
+-- Splunk SOC Lab | MITRE ATT&CK T1021, T1550, T1047
+-- ============================================================
+
+
+-- ──────────────────────────────────────────────
+-- 1. PsExec Remote Execution Detection (Sysmon EID 1)
+-- ──────────────────────────────────────────────
+index=sysmon EventCode=1
+  (CommandLine="*psexec*" OR
+   Image="*\\PSEXESVC.exe" OR
+   ParentImage="*\\PSEXESVC.exe")
+| table _time, ComputerName, User, Image, CommandLine, ParentImage, ParentCommandLine
+| sort -_time
+
+
+-- ──────────────────────────────────────────────
+-- 2. WMI Remote Code Execution (Sysmon EID 1 + EID 20/21)
+-- ──────────────────────────────────────────────
+index=sysmon (EventCode=1 OR EventCode=20 OR EventCode=21)
+  (ParentImage="*\\WmiPrvSE.exe" OR
+   Image="*\\WmiPrvSE.exe" OR
+   CommandLine="*wmic*" OR
+   CommandLine="*Win32_Process*")
+| table _time, ComputerName, User, EventCode, Image, CommandLine, ParentImage
+| sort -_time
+
+
+-- ──────────────────────────────────────────────
+-- 3. SMB Admin Share Access (ADMIN$, C$, IPC$)
+-- ──────────────────────────────────────────────
+index=wineventlog EventCode=5140
+| eval share_name=coalesce('Share_Name', ShareName)
+| where share_name IN ("\\\\*\\ADMIN$", "\\\\*\\C$", "\\\\*\\IPC$")
+| stats count by src_ip, share_name, host, user
+| where count > 3
+| eval alert="Admin Share Access - Possible Lateral Movement"
+| table _time, src_ip, user, host, share_name, count, alert
+
+
+-- ──────────────────────────────────────────────
+-- 4. Pass-the-Hash Detection (Event IDs 4624 + 4648)
+--    Logon Type 3 with NTLM authentication
+-- ──────────────────────────────────────────────
+index=wineventlog EventCode=4624
+  Logon_Type=3
+  Authentication_Package=NTLM
+  NOT (Account_Name="ANONYMOUS LOGON" OR Account_Name="*$")
+| stats count by src_ip, Account_Name, host, Logon_Process
+| where count > 3
+| eval alert="Possible Pass-the-Hash"
+| table _time, src_ip, Account_Name, host, Logon_Process, count, alert
+
+
+-- ──────────────────────────────────────────────
+-- 5. Pass-the-Ticket / Kerberos Ticket Anomaly
+--    Unusual TGS requests to sensitive services
+-- ──────────────────────────────────────────────
+index=wineventlog EventCode=4769
+  NOT (Account_Name="*$" OR Ticket_Options="0x40810010")
+| stats count by Account_Name, Service_Name, Client_Address, Ticket_Encryption_Type
+| where count > 20
+| eval is_weak_encryption=if(Ticket_Encryption_Type="0x17", "YES - RC4 (possible overpass-the-hash)", "NO")
+| table Account_Name, Service_Name, Client_Address, Ticket_Encryption_Type, is_weak_encryption, count
+
+
+-- ──────────────────────────────────────────────
+-- 6. Lateral Movement via Remote Service Creation (Event ID 7045)
+-- ──────────────────────────────────────────────
+index=wineventlog EventCode=7045
+| eval service_path=coalesce('ServiceFileName', ServiceFileName)
+| where match(service_path, "\\\\|ADMIN\$|C\$|TEMP|AppData|Users\\\\Public")
+| table _time, host, ServiceName, service_path, ServiceType, ServiceStartType
+| sort -_time
+
+
+-- ──────────────────────────────────────────────
+-- 7. Suspicious Network Connections from Office Apps (Sysmon EID 3)
+-- ──────────────────────────────────────────────
+index=sysmon EventCode=3
+  Image IN ("*\\winword.exe", "*\\excel.exe", "*\\powerpnt.exe", "*\\outlook.exe")
+  NOT (DestinationIp IN ("127.0.0.1", "::1"))
+| table _time, ComputerName, User, Image, DestinationIp, DestinationPort, DestinationHostname
+| sort -_time
+
+
+-- ──────────────────────────────────────────────
+-- 8. RDP Lateral Movement — Network Logon Type 10
+-- ──────────────────────────────────────────────
+index=wineventlog EventCode=4624 Logon_Type=10
+| stats
+    count as rdp_sessions,
+    dc(host) as unique_hosts,
+    values(host) as targets
+    by Account_Name, src_ip
+| where rdp_sessions > 3 OR unique_hosts > 2
+| eval alert=if(unique_hosts > 2, "RDP Lateral Movement - Multiple Hosts", "RDP Activity")
+| table Account_Name, src_ip, unique_hosts, rdp_sessions, targets, alert
+
+
+-- ──────────────────────────────────────────────
+-- 9. Connections to Multiple Internal Hosts (Port Scan / Lateral)
+-- ──────────────────────────────────────────────
+index=sysmon EventCode=3
+  DestinationPort IN (22, 135, 139, 445, 3389, 5985, 5986)
+  NOT (DestinationIp IN ("127.0.0.1", "::1"))
+| bin _time span=10m
+| stats dc(DestinationIp) as unique_dests, values(DestinationPort) as ports, count
+    by _time, ComputerName, Image
+| where unique_dests > 5
+| eval alert="Possible Lateral Movement - High Unique Destination Count"
+| table _time, ComputerName, Image, unique_dests, ports, count, alert
